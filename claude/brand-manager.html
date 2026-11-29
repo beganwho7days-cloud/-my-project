@@ -96,6 +96,10 @@ dialog h3{margin:0 0 14px}
 ul.plain{list-style:none;margin:0;padding:0}
 ul.plain li{padding:8px 0;border-bottom:1px solid var(--line);display:flex;gap:8px;justify-content:space-between}
 ul.plain li:last-child{border-bottom:0}
+.ship{display:flex;flex-direction:column;gap:2px;font-size:13px;min-width:120px}
+.ship .no{font-variant-numeric:tabular-nums;white-space:nowrap}
+.ship .links{display:flex;gap:6px}
+.ship a,.linkbtn{color:var(--accent);font-size:12px;background:none;border:0;padding:0;font:inherit;font-size:12px;cursor:pointer;text-decoration:underline}
 .toast{position:fixed;bottom:calc(20px + env(safe-area-inset-bottom,0px));left:50%;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:8px;opacity:0;transition:opacity .2s;pointer-events:none;max-width:calc(100vw - 32px);text-align:center}
 .toast.on{opacity:1}
 @media (prefers-reduced-motion: reduce){.toast{transition:none}}
@@ -164,13 +168,14 @@ ul.plain li:last-child{border-bottom:0}
   <section id="orders">
     <div class="row">
       <h2 style="margin:0">주문·매출</h2><span class="spacer"></span>
+      <input id="oSearch" placeholder="고객명·송장번호 검색">
       <input type="month" id="oMonth">
       <select id="oStatus"><option value="">전체 상태</option></select>
       <button class="btn" id="addOrder">+ 주문 등록</button>
     </div>
     <div class="grid" id="oStats"></div>
     <div class="table-wrap"><table>
-      <thead><tr><th>날짜</th><th>고객</th><th>채널</th><th>상품</th><th class="num">금액</th><th>상태</th><th></th></tr></thead>
+      <thead><tr><th>날짜</th><th>고객</th><th>채널</th><th>상품</th><th class="num">금액</th><th>상태</th><th>배송</th><th></th></tr></thead>
       <tbody id="oBody"></tbody>
     </table></div>
   </section>
@@ -254,6 +259,9 @@ ul.plain li:last-child{border-bottom:0}
     <label>상태<select name="status" id="ofStatus"></select></label>
     <label>할인 (원)<input type="number" name="discount" id="ofDiscount" min="0" value="0"></label>
     <label>배송비 (원)<input type="number" name="shipping" id="ofShipping" min="0" value="0"></label>
+    <label>택배사<select name="carrier" id="ofCarrier"></select></label>
+    <label>송장번호<input name="tracking" id="ofTracking" inputmode="numeric" placeholder="숫자만 입력해도 돼요"></label>
+    <p class="full muted" style="margin:-4px 0 0;font-size:12px">송장번호를 넣으면 ‘결제완료’·‘배송준비’ 주문은 저장할 때 ‘배송중’으로 바뀌어요.</p>
     <div class="full">
       <span class="muted" style="font-size:13px">주문 상품</span>
       <div id="ofItems" style="margin-top:6px"></div>
@@ -305,7 +313,10 @@ const COLS = ['products','orders','customers','posts'];
 const ORDER_STATUS = ['결제완료','배송준비','배송중','배송완료','취소','반품'];
 const VOID_STATUS = ['취소','반품'];
 const POST_STATUS = ['아이디어','작성중','예약','게시완료'];
-const MKT_CHANNELS = ['인스타그램','틱톡','유튜브','블로그','뉴스레터','카카오톡'];
+const CARRIERS = ['CJ대한통운','한진택배','롯데택배','우체국택배','로젠택배','경동택배','대신택배','편의점택배(GS)','편의점택배(CU)','쿠팡로지스틱스','퀵·직접배송','기타'];
+const NO_SHIP_STATUS = '송장 미입력';
+const trackUrl = o => 'https://search.naver.com/search.naver?query=' + encodeURIComponent(`${o.carrier} ${o.tracking}`);
+const MKT_CHANNELS =['인스타그램','틱톡','유튜브','블로그','뉴스레터','카카오톡'];
 
 const defaultSettings = () => ({brand:'브랜드 매니저', vip:500000, regular:3,
   channels:['자사몰','스마트스토어','무신사','29CM','인스타그램','오프라인'],
@@ -535,10 +546,14 @@ $('#pBody').onclick = async e=>{
 
 // ---------- 주문 ----------
 function renderOrders(){
-  const m = $('#oMonth').value, st = $('#oStatus').value;
-  $('#oStatus').innerHTML = '<option value="">전체 상태</option>' + options(ORDER_STATUS, st);
+  const m = $('#oMonth').value, st = $('#oStatus').value, q = $('#oSearch').value.trim().toLowerCase().replace(/-/g,'');
+  $('#oStatus').innerHTML = '<option value="">전체 상태</option>' + options([...ORDER_STATUS, NO_SHIP_STATUS], st);
   const inMonth = store.orders.filter(o=>!m || o.date.startsWith(m));
-  const list = inMonth.filter(o=>!st||o.status===st).sort((a,b)=>b.date.localeCompare(a.date));
+  const matchQ = o => { if(!q) return true; const c = customerById(o.customerId);
+    return ((c?c.name+c.phone:'')+(o.tracking||'')).toLowerCase().replace(/-/g,'').includes(q); };
+  const matchSt = o => !st || (st===NO_SHIP_STATUS ? (isLive(o) && !o.tracking && o.carrier!=='퀵·직접배송') : o.status===st);
+  // 검색어가 있으면 모든 달에서 찾아요
+  const list = (q ? store.orders : inMonth).filter(o=>matchSt(o) && matchQ(o)).sort((a,b)=>b.date.localeCompare(a.date));
   const live = inMonth.filter(isLive);
   const sales = live.reduce((s,o)=>s+orderTotal(o),0);
   const cost = live.reduce((s,o)=>s+o.items.reduce((a,i)=>a+(i.cost||0)*i.qty,0),0);
@@ -552,10 +567,19 @@ function renderOrders(){
     return `<tr><td style="white-space:nowrap">${esc(o.date)}</td><td>${c?esc(c.name):'<span class="muted">비회원</span>'}</td><td>${esc(o.channel)}</td>
       <td>${o.items.map(i=>`${esc(i.name)} <span class="muted">${esc(i.variantLabel)} ×${i.qty}</span>`).join('<br>')}</td>
       <td class="num">${won(orderTotal(o))}</td><td>${statusTag(o.status)}</td>
+      <td>${o.tracking ? `<div class="ship"><span>${esc(o.carrier)}</span><span class="no">${esc(o.tracking)}</span>
+        <span class="links"><a href="${trackUrl(o)}" target="_blank" rel="noopener">배송 조회</a><button type="button" class="linkbtn" data-copy="${esc(o.tracking)}">복사</button></span></div>`
+        : (o.carrier==='퀵·직접배송' ? '<span class="muted">직접배송</span>' : (isLive(o) ? '<span class="tag warn">송장 미입력</span>' : '<span class="muted">-</span>'))}</td>
       <td style="white-space:nowrap"><button class="btn ghost sm" data-edit-o="${esc(o.id)}">수정</button> <button class="btn danger sm" data-del-o="${esc(o.id)}">삭제</button></td></tr>`;
-  }).join('') : `<tr><td colspan="7" class="empty">이 기간에 주문이 없어요</td></tr>`;
+  }).join('') : `<tr><td colspan="8" class="empty">${q?'검색 결과가 없어요':'이 기간에 주문이 없어요'}</td></tr>`;
 }
-$('#oMonth').onchange = renderOrders; $('#oStatus').onchange = renderOrders;
+$('#oMonth').onchange = renderOrders; $('#oStatus').onchange = renderOrders; $('#oSearch').oninput = renderOrders;
+function copyText(text){
+  const done = ()=>toast('송장번호를 복사했어요');
+  const fallback = ()=>{ const t=document.createElement('textarea'); t.value=text; document.body.appendChild(t); t.select();
+    let ok=false; try{ ok=document.execCommand('copy'); }catch(_){} t.remove(); ok ? done() : toast('복사하지 못했어요. 송장번호를 길게 눌러 복사해 주세요.'); };
+  try{ navigator.clipboard.writeText(text).then(done, fallback); }catch(_){ fallback(); }
+}
 
 let editingOrderId = null;
 function itemRow(it){
@@ -599,7 +623,10 @@ function openOrder(o){
   $('#ofChannel').innerHTML = options(store.settings.channels, o?.channel);
   $('#ofStatus').innerHTML = options(ORDER_STATUS, o?.status||'결제완료');
   $('#ofCustomer').innerHTML = '<option value="">비회원 / 미지정</option>' + store.customers.map(c=>`<option value="${esc(c.id)}" ${o?.customerId===c.id?'selected':''}>${esc(c.name)}${c.phone?' · '+esc(c.phone):''}</option>`).join('');
+  const lastCarrier = [...store.orders].filter(x=>x.carrier).sort((a,b)=>b.date.localeCompare(a.date))[0]?.carrier;
+  $('#ofCarrier').innerHTML = options(CARRIERS, o?.carrier || lastCarrier || CARRIERS[0]);
   f.date.value = o?.date || today(); f.discount.value = o?.discount||0; f.shipping.value = o?.shipping||0; f.memo.value = o?.memo||'';
+  f.tracking.value = o?.tracking || '';
   $('#ofItems').innerHTML=''; (o?.items.length?o.items:[null]).forEach(itemRow);
   calcOrder(); $('#orderDlg').showModal();
 }
@@ -609,7 +636,9 @@ $('#orderDlg').addEventListener('close', ()=>{
   const f = $('#orderForm'), items = readItems();
   if(!items.length){ toast('상품을 한 개 이상 넣어 주세요'); return; }
   const data = {date:f.date.value, channel:f.channel.value, customerId:f.customerId.value, status:f.status.value,
-                discount:+f.discount.value||0, shipping:+f.shipping.value||0, memo:f.memo.value, items};
+                discount:+f.discount.value||0, shipping:+f.shipping.value||0, memo:f.memo.value, items,
+                carrier:f.carrier.value, tracking:f.tracking.value.replace(/\s+/g,'').trim()};
+  if(data.tracking && ['결제완료','배송준비'].includes(data.status)) data.status = '배송중';
   const touched = new Set();
   let o = store.orders.find(x=>x.id===editingOrderId);
   if(o){ applyStock(o,+1,touched); Object.assign(o,data); applyStock(o,-1,touched); }
@@ -618,7 +647,8 @@ $('#orderDlg').addEventListener('close', ()=>{
   render(); toast('주문을 저장했어요. 재고에 반영됐어요');
 });
 $('#oBody').onclick = async e=>{
-  const ed = e.target.dataset.editO, del = e.target.dataset.delO;
+  const ed = e.target.dataset.editO, del = e.target.dataset.delO, cp = e.target.dataset.copy;
+  if(cp){ copyText(cp); return; }
   if(ed) openOrder(store.orders.find(o=>o.id===ed));
   if(del && await ask('이 주문을 삭제할까요? 빠졌던 재고는 다시 채워져요.')){
     const o = store.orders.find(o=>o.id===del); if(!o) return;
@@ -776,8 +806,11 @@ function sampleData(){
     const p=d.products[i%d.products.length], v=p.variants[(i*3)%p.variants.length];
     const items=[{productId:p.id,variantKey:v.key,name:p.name,variantLabel:vLabel(v),qty:1+(i%3===0?1:0),price:p.price,cost:p.cost}];
     if(i%4===0){ const p2=d.products[(i+2)%d.products.length], v2=p2.variants[0]; items.push({productId:p2.id,variantKey:v2.key,name:p2.name,variantLabel:vLabel(v2),qty:1,price:p2.price,cost:p2.cost}); }
+    const status = i===9?'반품':i<3?sts[4-i%2]:sts[i%3];
+    const shipped = ['배송중','배송완료','반품'].includes(status);
     d.orders.push({id:uid(),date:ymd(day),channel:chs[i%chs.length],customerId:i%5===4?'':d.customers[(i*2)%d.customers.length].id,
-      status:i===9?'반품':i<3?sts[4-i%2]:sts[i%3],discount:i%6===0?5000:0,shipping:i%2?3000:0,memo:'',items});
+      status,discount:i%6===0?5000:0,shipping:i%2?3000:0,memo:'',items,
+      carrier:i%4===3?'우체국택배':'CJ대한통운', tracking:shipped?String(600000000000+i*7919):''});
   }
   const pd=n=>{const x=new Date(); x.setDate(x.getDate()+n); return ymd(x);};
   d.posts=[
