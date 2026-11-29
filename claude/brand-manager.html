@@ -96,6 +96,13 @@ dialog h3{margin:0 0 14px}
 ul.plain{list-style:none;margin:0;padding:0}
 ul.plain li{padding:8px 0;border-bottom:1px solid var(--line);display:flex;gap:8px;justify-content:space-between}
 ul.plain li:last-child{border-bottom:0}
+.pname{display:flex;gap:10px;align-items:center;min-width:160px}
+.thumb{width:44px;height:44px;border-radius:8px;object-fit:cover;background:var(--accent-soft);border:1px solid var(--line);flex:none;display:block}
+button.thumb-btn{padding:0;border:0;background:none;cursor:zoom-in;border-radius:8px;flex:none}
+.thumb.ph{display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:11px}
+.photo-edit{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.photo-edit .preview{width:96px;height:96px;border-radius:10px;object-fit:cover;background:var(--accent-soft);border:1px solid var(--line);display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:12px;flex:none}
+#photoView img{display:block;max-width:100%;max-height:70vh;margin:0 auto;border-radius:10px}
 .ship{display:flex;flex-direction:column;gap:2px;font-size:13px;min-width:120px}
 .ship .no{font-variant-numeric:tabular-nums;white-space:nowrap}
 .ship .links{display:flex;gap:6px}
@@ -238,6 +245,16 @@ ul.plain li:last-child{border-bottom:0}
 <dialog id="productDlg"><form method="dialog" id="productForm">
   <h3 id="productDlgTitle">상품 등록</h3>
   <div class="fields">
+    <div class="full photo-edit" id="pfPhotoBox">
+      <div class="preview" id="pfPreview">사진 없음</div>
+      <div style="display:flex;flex-direction:column;gap:6px">
+        <div class="row" style="margin:0">
+          <label class="btn ghost sm" style="font-size:13px;padding:4px 10px">사진 선택<input type="file" id="pfPhoto" accept="image/*" hidden></label>
+          <button type="button" class="btn danger sm" id="pfPhotoRemove" hidden>사진 빼기</button>
+        </div>
+        <span class="muted" style="font-size:12px" id="pfPhotoNote">JPG·PNG 사진을 고르면 알맞은 크기로 줄여서 저장해요.</span>
+      </div>
+    </div>
     <label>상품 코드<input name="code" id="pfCode" placeholder="예: TS-001"></label>
     <label>상품명<input name="name" id="pfName" required></label>
     <label>카테고리<select name="category" id="pfCat"></select></label>
@@ -297,6 +314,12 @@ ul.plain li:last-child{border-bottom:0}
     <label class="full">문구·메모<textarea name="memo" id="mfMemo" placeholder="게시물 문구, 해시태그, 아이디어"></textarea></label>
   </div>
   <div class="actions"><button class="btn ghost" value="cancel" formnovalidate>취소</button><button class="btn" value="ok">저장</button></div>
+</form></dialog>
+
+<dialog id="photoDlg"><form method="dialog">
+  <h3 id="photoTitle"></h3>
+  <div id="photoView"></div>
+  <div class="actions"><button class="btn ghost" value="close">닫기</button></div>
 </form></dialog>
 
 <dialog id="excelDlg"><form method="dialog" id="excelForm">
@@ -408,6 +431,7 @@ async function replaceAll(next){
   setSync('saving');
   for(const col of COLS){
     const keep = new Set(next[col].map(x=>x.id));
+    if(col==='products'){ const used = new Set(next.products.map(x=>x.photo).filter(Boolean)); prev.products.forEach(x=>{ if(x.photo && !used.has(x.photo)) deleteAsset(x.photo); }); }
     prev[col].filter(x=>!keep.has(x.id)).forEach(x=>delDoc(col,x.id));
     next[col].forEach(x=>putDoc(col,x));
   }
@@ -503,7 +527,7 @@ function renderProducts(){
   $('#pBody').innerHTML = list.length ? list.map(p=>{
     const margin = p.price ? Math.round((p.price-(+p.cost||0))/p.price*100) : 0;
     return `<tr>
-      <td class="muted" style="white-space:nowrap">${esc(p.code)}</td><td><strong>${esc(p.name)}</strong></td><td>${esc(p.category)}</td>
+      <td class="muted" style="white-space:nowrap">${esc(p.code)}</td><td><div class="pname">${thumbHtml(p)}<strong>${esc(p.name)}</strong></div></td><td>${esc(p.category)}</td>
       <td class="num">${won(p.price)}</td><td class="num">${p.cost?won(p.cost):'-'}</td><td class="num">${p.cost?margin+'%':'-'}</td>
       <td><div class="variants">${(p.variants||[]).map(v=>`<span class="${(+v.stock||0)<=(+p.threshold||0)?'low':''}">${esc(vLabel(v))} ${+v.stock||0}</span>`).join('')}</div></td>
       <td class="num">${totalStock(p)}</td>
@@ -511,6 +535,67 @@ function renderProducts(){
   }).join('') : `<tr><td colspan="9" class="empty">${store.products.length?'검색 결과가 없어요':'아직 등록된 상품이 없어요. ‘+ 상품 등록’을 눌러 시작하세요.'}</td></tr>`;
 }
 $('#pSearch').oninput = renderProducts; $('#pCat').onchange = renderProducts;
+
+// ---------- 상품 사진 ----------
+let assetsApi = null;          // 편집 권한이 있을 때만 생겨요
+const ASSET_ID = /^[0-9a-f]{32}$/;
+const photoUrl = id => (id && ASSET_ID.test(id)) ? '/_blob/' + id : '';
+function thumbHtml(p){
+  const u = photoUrl(p.photo);
+  return u ? `<button type="button" class="thumb-btn" data-photo="${esc(p.id)}" aria-label="${esc(p.name)} 사진 크게 보기"><img class="thumb" src="${u}" alt="" loading="lazy"></button>`
+           : '';
+}
+function showPhoto(p){
+  $('#photoTitle').textContent = p.name;
+  const img = document.createElement('img'); img.src = photoUrl(p.photo); img.alt = p.name;
+  $('#photoView').replaceChildren(img); $('#photoDlg').showModal();
+}
+// 긴 변 1200px JPEG로 줄여요
+async function shrinkImage(file){
+  if(!/^image\/(jpeg|png|webp)$/.test(file.type)) return file;
+  try{
+    const bmp = await createImageBitmap(file);
+    const scale = Math.min(1, 1200 / Math.max(bmp.width, bmp.height));
+    if(scale === 1 && file.size < 600*1024) return file;
+    const c = document.createElement('canvas'); c.width = Math.round(bmp.width*scale); c.height = Math.round(bmp.height*scale);
+    const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0,0,c.width,c.height); ctx.drawImage(bmp,0,0,c.width,c.height);
+    const blob = await new Promise(r=>c.toBlob(r,'image/jpeg',0.85));
+    return blob || file;
+  }catch(_){ return file; }
+}
+// 사진을 불러오지 못하면 자리표시로 바꿔요
+document.addEventListener('error', e=>{
+  const t = e.target; if(!(t instanceof HTMLImageElement) || !t.classList.contains('thumb')) return;
+  const ph = document.createElement('span'); ph.className = 'thumb ph'; ph.textContent = '사진'; t.replaceWith(ph);
+}, true);
+function deleteAsset(id){ if(assetsApi && id && ASSET_ID.test(id)) assetsApi.delete(id).catch(()=>{}); }
+
+let pfPhoto = null;      // 저장할 사진 id ('' = 없음)
+let pfUploaded = [];     // 이번 창에서 새로 올린 사진들 (취소하면 지워요)
+function setPreview(id){
+  pfPhoto = id || '';
+  const box = $('#pfPreview');
+  if(pfPhoto){ const img=document.createElement('img'); img.className='preview'; img.src=photoUrl(pfPhoto); img.alt=''; img.id='pfPreview'; box.replaceWith(img); }
+  else { const d=document.createElement('div'); d.className='preview'; d.id='pfPreview'; d.textContent='사진 없음'; box.replaceWith(d); }
+  $('#pfPhotoRemove').hidden = !pfPhoto || !assetsApi;
+}
+$('#pfPhoto').onchange = async e=>{
+  const file = e.target.files[0]; e.target.value=''; if(!file || !assetsApi) return;
+  if(!file.type.startsWith('image/')){ toast('사진 파일만 넣을 수 있어요'); return; }
+  const note = $('#pfPhotoNote'), old = note.textContent; note.textContent = '사진 올리는 중…';
+  try{
+    const res = await assetsApi.upload(await shrinkImage(file));
+    pfUploaded.push(res.id); setPreview(res.id); note.textContent = old;
+  }catch(err){
+    note.textContent = old;
+    const code = err?.code;
+    toast(code==='quota_exceeded' ? '사진 저장 공간이 가득 찼어요. 쓰지 않는 상품 사진을 빼 주세요.'
+        : code==='too_large' ? '사진이 너무 커요. 20MB보다 작은 사진을 골라 주세요.'
+        : code==='unsupported_type' ? 'JPG나 PNG 사진을 골라 주세요.'
+        : '사진을 올리지 못했어요. 다시 시도해 주세요.');
+  }
+};
+$('#pfPhotoRemove').onclick = ()=>setPreview('');
 
 let editingProductId = null;
 function buildVariantInputs(existing){
@@ -535,6 +620,9 @@ function openProduct(p){
   $('#productDlgTitle').textContent = p ? '상품 수정' : '상품 등록';
   $('#pfCat').innerHTML = options(store.settings.categories, p?.category);
   $('#pfVariants').innerHTML = '';
+  pfUploaded = []; setPreview(p?.photo || '');
+  $('#pfPhotoBox').hidden = !assetsApi && !p?.photo;
+  $('#pfPhoto').closest('label').hidden = !assetsApi;
   if(p){
     f.code.value=p.code||''; f.name.value=p.name; f.price.value=p.price; f.cost.value=p.cost||''; f.threshold.value=p.threshold;
     f.colors.value=[...new Set(p.variants.map(v=>v.color).filter(Boolean))].join(', ');
@@ -546,18 +634,24 @@ function openProduct(p){
 $('#addProduct').onclick = ()=>openProduct();
 $('#obProduct').onclick = ()=>openProduct();
 $('#productDlg').addEventListener('close', ()=>{
-  if($('#productDlg').returnValue!=='ok') return;
+  const prevPhoto = productById(editingProductId)?.photo || '';
+  if($('#productDlg').returnValue!=='ok'){ pfUploaded.forEach(deleteAsset); pfUploaded=[]; return; }
+  pfUploaded.filter(id=>id!==pfPhoto).forEach(deleteAsset); pfUploaded=[];
+  if(prevPhoto && prevPhoto!==pfPhoto) deleteAsset(prevPhoto);
   const f = $('#productForm');
   const variants = [...document.querySelectorAll('#pfVariants input')].map(i=>({key:i.dataset.key,color:i.dataset.color,size:i.dataset.size,stock:+i.value||0}));
-  const data = {code:f.code.value.trim(), name:f.name.value.trim(), category:f.category.value, price:+f.price.value||0, cost:+f.cost.value||0, threshold:+f.threshold.value||0, variants};
+  const data = {code:f.code.value.trim(), name:f.name.value.trim(), category:f.category.value, price:+f.price.value||0, cost:+f.cost.value||0, threshold:+f.threshold.value||0, variants, photo:pfPhoto||''};
   let p = productById(editingProductId);
   if(p) Object.assign(p, data); else { p = {id:uid(), ...data}; store.products.push(p); }
   putDoc('products', p); render(); toast('상품을 저장했어요');
 });
 $('#pBody').onclick = async e=>{
+  const ph = e.target.closest('[data-photo]');
+  if(ph){ const p = productById(ph.dataset.photo); if(p) showPhoto(p); return; }
   const ed = e.target.dataset.editP, del = e.target.dataset.delP;
   if(ed) openProduct(productById(ed));
   if(del && await ask('이 상품을 삭제할까요? 지난 주문 기록은 남아요.')){
+    deleteAsset(productById(del)?.photo);
     store.products = store.products.filter(p=>p.id!==del); delDoc('products', del); render();
   }
 };
@@ -967,6 +1061,9 @@ function render(){
 $('#oMonth').value = today().slice(0,7);
 render();
 
+(async ()=>{
+  try{ assetsApi = window.claude?.use ? await window.claude.use('assets') : null; }catch(_){ assetsApi = null; }
+})();
 (async ()=>{
   let api = null;
   try{ api = window.claude?.use ? await window.claude.use('db') : null; }catch(_){ api = null; }
