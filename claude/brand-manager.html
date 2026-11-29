@@ -171,6 +171,7 @@ ul.plain li:last-child{border-bottom:0}
       <input id="oSearch" placeholder="고객명·송장번호 검색">
       <input type="month" id="oMonth">
       <select id="oStatus"><option value="">전체 상태</option></select>
+      <button class="btn ghost" id="excelBtn">엑셀 받기</button>
       <button class="btn" id="addOrder">+ 주문 등록</button>
     </div>
     <div class="grid" id="oStats"></div>
@@ -296,6 +297,23 @@ ul.plain li:last-child{border-bottom:0}
     <label class="full">문구·메모<textarea name="memo" id="mfMemo" placeholder="게시물 문구, 해시태그, 아이디어"></textarea></label>
   </div>
   <div class="actions"><button class="btn ghost" value="cancel" formnovalidate>취소</button><button class="btn" value="ok">저장</button></div>
+</form></dialog>
+
+<dialog id="excelDlg"><form method="dialog" id="excelForm">
+  <h3>매출 엑셀 받기</h3>
+  <div class="row" style="margin-bottom:10px" id="exQuick">
+    <button type="button" class="btn ghost sm" data-range="month">이번 달</button>
+    <button type="button" class="btn ghost sm" data-range="prev">지난 달</button>
+    <button type="button" class="btn ghost sm" data-range="year">올해</button>
+    <button type="button" class="btn ghost sm" data-range="all">전체 기간</button>
+  </div>
+  <div class="fields">
+    <label>시작일<input type="date" id="exFrom" required></label>
+    <label>종료일<input type="date" id="exTo" required></label>
+  </div>
+  <p class="muted" style="font-size:13px;margin:12px 0 0" id="exInfo"></p>
+  <p class="muted" style="font-size:12px;margin:6px 0 0">시트 구성: 요약 · 주문 목록 · 상품별 판매 · 일별 매출 · 채널별 매출. 취소·반품 주문은 주문 목록에만 들어가고 매출 합계에서는 빠져요.</p>
+  <div class="actions"><button class="btn ghost" value="cancel" formnovalidate>닫기</button><button type="button" class="btn" id="exGo">엑셀 파일 만들기</button></div>
 </form></dialog>
 
 <dialog id="askDlg"><form method="dialog">
@@ -656,6 +674,121 @@ $('#oBody').onclick = async e=>{
     store.orders = store.orders.filter(x=>x.id!==del);
     delDoc('orders', del); touched.forEach(id=>putDoc('products', productById(id))); render();
   }
+};
+
+// ---------- 엑셀 받기 ----------
+let xlsxLoading = null;
+function loadXLSX(){
+  if(window.XLSX) return Promise.resolve(window.XLSX);
+  if(!xlsxLoading) xlsxLoading = new Promise((res, rej)=>{
+    const s = document.createElement('script');
+    s.src = 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js';
+    s.onload = ()=> window.XLSX ? res(window.XLSX) : rej(new Error('no XLSX'));
+    s.onerror = ()=>{ xlsxLoading = null; rej(new Error('load failed')); };
+    document.head.appendChild(s);
+  });
+  return xlsxLoading;
+}
+function setExRange(kind){
+  const now = new Date(), y = now.getFullYear(), m = now.getMonth();
+  let from, to;
+  if(kind==='month'){ from = new Date(y,m,1); to = new Date(y,m+1,0); }
+  else if(kind==='prev'){ from = new Date(y,m-1,1); to = new Date(y,m,0); }
+  else if(kind==='year'){ from = new Date(y,0,1); to = new Date(y,11,31); }
+  else {
+    const ds = store.orders.map(o=>o.date).sort();
+    from = ds.length ? new Date(ds[0]+'T00:00') : new Date(y,m,1); to = ds.length ? new Date(ds[ds.length-1]+'T00:00') : now;
+  }
+  $('#exFrom').value = ymd(from); $('#exTo').value = ymd(to); exInfo();
+}
+const exOrders = () => { const f=$('#exFrom').value, t=$('#exTo').value; return store.orders.filter(o=>o.date>=f && o.date<=t); };
+function exInfo(){
+  const os = exOrders(), live = os.filter(isLive);
+  $('#exInfo').textContent = `이 기간 주문 ${os.length}건 · 매출 ${won(live.reduce((s,o)=>s+orderTotal(o),0))}`;
+}
+$('#excelBtn').onclick = ()=>{
+  const mv = $('#oMonth').value;
+  if(mv){ const [y,m] = mv.split('-').map(Number); $('#exFrom').value = ymd(new Date(y,m-1,1)); $('#exTo').value = ymd(new Date(y,m,0)); exInfo(); }
+  else setExRange('month');
+  $('#excelDlg').showModal();
+  loadXLSX().catch(()=>{}); // 미리 불러 두기
+};
+$('#exQuick').onclick = e=>{ const r = e.target.dataset.range; if(r) setExRange(r); };
+$('#exFrom').onchange = exInfo; $('#exTo').onchange = exInfo;
+
+function buildWorkbook(XLSX, from, to){
+  const os = exOrders().sort((a,b)=>a.date.localeCompare(b.date));
+  const live = os.filter(isLive);
+  const sum = (arr, f) => arr.reduce((s,x)=>s+f(x),0);
+  const sales = sum(live, orderTotal);
+  const cost = sum(live, o=>sum(o.items, i=>(i.cost||0)*i.qty));
+  const qty = sum(live, o=>sum(o.items, i=>i.qty));
+  const sheet = (rows, widths) => { const ws = XLSX.utils.aoa_to_sheet(rows); ws['!cols'] = widths.map(w=>({wch:w})); return ws; };
+  const wb = XLSX.utils.book_new();
+
+  XLSX.utils.book_append_sheet(wb, sheet([
+    [`${store.settings.brand} 매출 리포트`], [],
+    ['기간', `${from} ~ ${to}`],
+    ['매출 (원)', sales], ['주문 수 (취소·반품 제외)', live.length], ['취소·반품 건수', os.length-live.length],
+    ['판매 수량', qty], ['객단가 (원)', live.length?Math.round(sales/live.length):0],
+    ['원가 합계 (원)', cost], ['예상 이익 (원)', sales-cost],
+    ['할인 합계 (원)', sum(live, o=>+o.discount||0)], ['배송비 합계 (원)', sum(live, o=>+o.shipping||0)],
+    [], ['만든 날', today()],
+  ], [26, 24]), '요약');
+
+  const orderRows = [['주문일','고객','연락처','판매 채널','상품','옵션','수량','단가','상품 금액','할인','배송비','주문 합계','상태','택배사','송장번호','메모']];
+  os.forEach(o=>{
+    const c = customerById(o.customerId);
+    o.items.forEach((i,k)=>{
+      orderRows.push([o.date, c?c.name:'비회원', c?c.phone:'', o.channel, i.name, i.variantLabel, i.qty, i.price, i.price*i.qty,
+        k===0?(+o.discount||0):'', k===0?(+o.shipping||0):'', k===0?orderTotal(o):'', o.status, o.tracking?o.carrier:'', o.tracking||'', k===0?(o.memo||''):'']);
+    });
+  });
+  XLSX.utils.book_append_sheet(wb, sheet(orderRows, [11,12,14,12,22,12,6,10,11,9,9,11,9,11,16,20]), '주문 목록');
+
+  const byP = {};
+  live.forEach(o=>o.items.forEach(i=>{
+    const key = i.productId+'|'+i.variantKey;
+    const p = productById(i.productId);
+    byP[key] = byP[key] || {code:p?.code||'', name:i.name, opt:i.variantLabel, qty:0, amount:0, cost:0};
+    byP[key].qty += i.qty; byP[key].amount += i.price*i.qty; byP[key].cost += (i.cost||0)*i.qty;
+  }));
+  const pRows = Object.values(byP).sort((a,b)=>b.amount-a.amount);
+  XLSX.utils.book_append_sheet(wb, sheet([['상품 코드','상품명','옵션','판매 수량','판매 금액','원가 합계','이익'],
+    ...pRows.map(r=>[r.code, r.name, r.opt, r.qty, r.amount, r.cost, r.amount-r.cost]),
+    ['합계','','', sum(pRows,r=>r.qty), sum(pRows,r=>r.amount), sum(pRows,r=>r.cost), sum(pRows,r=>r.amount-r.cost)]],
+    [11,22,12,10,12,12,12]), '상품별 판매');
+
+  const byD = {};
+  live.forEach(o=>{ byD[o.date] = byD[o.date] || {n:0, amount:0}; byD[o.date].n++; byD[o.date].amount += orderTotal(o); });
+  const dRows = []; for(let d=new Date(from+'T00:00'); ymd(d)<=to; d.setDate(d.getDate()+1)){ const k=ymd(d); dRows.push([k, byD[k]?.n||0, byD[k]?.amount||0]); }
+  XLSX.utils.book_append_sheet(wb, sheet([['날짜','주문 수','매출'], ...dRows, ['합계', live.length, sales]], [12,9,12]), '일별 매출');
+
+  const byC = {};
+  live.forEach(o=>{ byC[o.channel] = byC[o.channel] || {n:0, amount:0}; byC[o.channel].n++; byC[o.channel].amount += orderTotal(o); });
+  const cRows = Object.entries(byC).sort((a,b)=>b[1].amount-a[1].amount).map(([c,v])=>[c, v.n, v.amount, sales?Math.round(v.amount/sales*1000)/10:0]);
+  XLSX.utils.book_append_sheet(wb, sheet([['판매 채널','주문 수','매출','비중 (%)'], ...cRows, ['합계', live.length, sales, cRows.length?100:0]], [14,9,12,9]), '채널별 매출');
+  return wb;
+}
+$('#exGo').onclick = async ()=>{
+  const from = $('#exFrom').value, to = $('#exTo').value;
+  if(!from || !to || from > to){ toast('시작일과 종료일을 확인해 주세요'); return; }
+  const btn = $('#exGo'); btn.disabled = true; btn.textContent = '만드는 중…';
+  try{
+    const XLSX = await loadXLSX();
+    const out = XLSX.write(buildWorkbook(XLSX, from, to), {bookType:'xlsx', type:'array'});
+    const blob = new Blob([out], {type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+    const filename = `매출_${from}_${to}.xlsx`;
+    const dl = window.claude?.use ? await window.claude.use('downloads') : null;
+    if(dl){
+      try{ await dl.save({filename, data:blob}); toast('엑셀 파일을 저장했어요'); $('#excelDlg').close(); }
+      catch(e){ if(e?.code==='declined') toast('저장을 취소했어요'); else if(e?.code==='host_unavailable') toast('이 앱에서는 파일을 저장할 수 없어요. 브라우저나 컴퓨터에서 열어 주세요.'); else toast('엑셀 파일을 저장하지 못했어요'); }
+    } else {
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = filename; a.click();
+      setTimeout(()=>URL.revokeObjectURL(a.href), 1000); $('#excelDlg').close();
+    }
+  }catch(_){ toast('엑셀 기능을 불러오지 못했어요. 인터넷 연결을 확인하고 다시 눌러 주세요.'); }
+  finally{ btn.disabled = false; btn.textContent = '엑셀 파일 만들기'; }
 };
 
 // ---------- 고객 ----------
